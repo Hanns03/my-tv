@@ -1,6 +1,6 @@
 /* My TV: where am I up to? Data stays on this device (localStorage). */
 'use strict';
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const KEY = 'my-tv-db';
 const API = 'https://api.tvmaze.com';
 const $ = s => document.querySelector(s);
@@ -93,8 +93,10 @@ mq.addEventListener('change', applyTheme);
 
 /* ================= pages ================= */
 const ui = { page: 'watching' };
+let sw = null, openSw = null; // the swipe in progress, and the row left open
 function go(p) { ui.page = p; render(); $('#main').scrollTop = 0; }
 function render() {
+  sw = null; openSw = null;
   document.querySelectorAll('[data-nav]').forEach(b => b.classList.toggle('on', b.dataset.nav === ui.page));
   $('#main').innerHTML = `<div class="page">${{ watching: renderWatching, wish: renderWish, archive: renderArchive, more: renderMore }[ui.page]()}</div>`;
 }
@@ -122,19 +124,23 @@ function detail(it) {
 }
 const okText = it => it.type === 'movie' ? '✓ Finished' : it.pos >= it.eps.length - 1 ? (it.mazeId ? '✓ Watched, finish' : '✓ Watched') : '✓ Watched, next';
 
+const BINSVG = '<svg viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5M10.2 10.5v5.5M13.8 10.5v5.5"/></svg>';
+/* Opens the sliding wrapper; the caller closes it. The buttons slide in from the right when it is swiped left. */
+const swipeOpen = (it, move) => `<div class="swipe" data-w="${move ? 176 : 92}"><div class="swb" style="transform:translateX(${move ? 176 : 92}px)">${move ? `<button class="mvb" data-act="toWish" data-id="${esc(it.id)}">${BOOKSVG}To Watch</button>` : ''}<button class="dlb" data-act="del" data-id="${esc(it.id)}">${BINSVG}Delete</button></div>`;
+
 function renderWatching() {
   const l = watching(), head = `<div class="head"><h1>Watching</h1><button class="plus" data-act="add" aria-label="Add a series or movie">+</button></div>`;
   if (!l.length) return `${head}<div class="card empty">${TVSVG}<div>Nothing on the go. Add the series or movie you're watching and My TV will remember your place.</div><button class="btn primary" data-act="add">Add a series or movie</button></div>`;
   const it = l[0], p = pic(it, true);
-  let out = `${head}<div class="hero pic" data-hold="${esc(it.id)}" style="${p.style}">${p.inner}<button class="menu" data-act="menu" data-id="${esc(it.id)}" aria-label="More options">•••</button>
+  let out = `${head}${swipeOpen(it, true)}<div class="hero pic" data-hold="${esc(it.id)}" style="${p.style}">${p.inner}<button class="menu" data-act="menu" data-id="${esc(it.id)}" aria-label="More options">•••</button>
     <div class="shade"><div class="t">${esc(it.title)}</div><div class="big">${where(it)}</div><div class="s">${detail(it) || '&nbsp;'}</div>${bar(it)}
-    <div class="bt"><button class="ok" data-act="next" data-id="${esc(it.id)}">${okText(it)}</button><button class="tm" data-act="time" data-id="${esc(it.id)}">Set time</button></div></div></div>`;
+    <div class="bt"><button class="ok" data-act="next" data-id="${esc(it.id)}">${okText(it)}</button><button class="tm" data-act="time" data-id="${esc(it.id)}">Set time</button></div></div></div></div>`;
   if (it.type === 'series') {
     const e = cur(it), idx = it.eps.map((x, i) => i).filter(i => it.eps[i].s === e.s), n = idx.filter(i => isWatched(it, i)).length;
     out += `<div class="lab"><span>Season ${e.s}: ${n} of ${idx.length} watched</span><button data-act="episodes" data-id="${esc(it.id)}">All episodes</button></div>
       <div class="eps">${idx.map(i => `<button class="${i === it.pos ? 'nw' : isWatched(it, i) ? 'dn' : ''}" data-act="episodes" data-id="${esc(it.id)}" data-i="${i}" aria-label="Episode ${it.eps[i].n}${isWatched(it, i) ? ', watched' : i === it.pos ? ', up to here' : ''}">${isWatched(it, i) ? '✓' : it.eps[i].n}</button>`).join('')}</div>`;
   }
-  if (l.length > 1) out += `<div class="lab"><span>Next in your order</span><span class="hintr">Hold and drag to reorder</span></div>` + l.slice(1).map(x => `<div class="row" data-hold="${esc(x.id)}"><button class="in" data-act="menu" data-id="${esc(x.id)}">${thumb(x)}<div class="g"><div class="t">${esc(x.title)}</div><div class="w">${where(x)}</div>${bar(x)}</div></button><button class="rt" data-act="next" data-id="${esc(x.id)}" aria-label="Watched">✓</button></div>`).join('');
+  if (l.length > 1) out += `<div class="lab"><span>Next in your order</span><span class="hintr">Hold to move, swipe left for more</span></div>` + l.slice(1).map(x => `${swipeOpen(x, true)}<div class="row" data-hold="${esc(x.id)}"><button class="in" data-act="menu" data-id="${esc(x.id)}">${thumb(x)}<div class="g"><div class="t">${esc(x.title)}</div><div class="w">${where(x)}</div>${bar(x)}</div></button><button class="rt" data-act="next" data-id="${esc(x.id)}" aria-label="Watched">✓</button></div></div>`).join('');
   return out;
 }
 
@@ -147,15 +153,15 @@ function infoLine(it) {
 function renderWish() {
   const l = wishes(), head = `<div class="head"><h1>To Watch</h1><button class="plus" data-act="add" aria-label="Add something to watch later">+</button></div>`;
   if (!l.length) return `${head}<div class="card empty">${BOOKSVG}<div>Heard about something good? Add it here and it stays out of your Watching list until you start it.</div><button class="btn primary" data-act="add">Add something to watch</button></div>`;
-  return head + (l.length > 1 ? '<div class="small" style="padding-top:0">Hold and drag to put them in the order you want.</div>' : '') + l.map((x, i) => `<div class="row wl" data-hold="${esc(x.id)}"><button class="in" data-act="menu" data-id="${esc(x.id)}"><span class="no">${i + 1}</span>${thumb(x)}<div class="g"><div class="t">${esc(x.title)}</div><div class="s">${esc(infoLine(x))}</div>${x.about ? `<div class="d">${esc(x.about)}</div>` : ''}</div></button><button class="go" data-act="start" data-id="${esc(x.id)}">Start</button></div>`).join('');
+  return head + (l.length > 1 ? '<div class="small" style="padding-top:0">Hold and drag to change the order. Swipe left to delete.</div>' : '') + l.map((x, i) => `${swipeOpen(x)}<div class="row wl" data-hold="${esc(x.id)}"><button class="in" data-act="menu" data-id="${esc(x.id)}"><span class="no">${i + 1}</span>${thumb(x)}<div class="g"><div class="t">${esc(x.title)}</div><div class="s">${esc(infoLine(x))}</div>${x.about ? `<div class="d">${esc(x.about)}</div>` : ''}</div></button><button class="go" data-act="start" data-id="${esc(x.id)}">Start</button></div></div>`).join('');
 }
 
 function renderArchive() {
   const l = archived(), can = l.some(i => i.mazeId);
   return `<div class="head"><h1>Archive</h1></div>
     ${l.length ? '' : `<div class="card empty">Series and movies move here when you finish them.</div>`}
-    ${l.map(it => `<div class="row"><button class="in" data-act="archived" data-id="${esc(it.id)}">${thumb(it)}<div class="g"><div class="t">${esc(it.title)}${it.fresh ? '<span class="tag">New episodes</span>' : ''}</div>
-      <div class="s">${it.type === 'movie' ? 'Movie' : `${seasons(it).length} season${seasons(it).length === 1 ? '' : 's'}`}, ${isFinished(it) ? 'finished' : it.fresh ? `next is ${code(cur(it))}, archived` : `stopped at ${it.type === 'movie' ? fmtT(it.time) : code(cur(it))}`} ${it.archivedAt ? fmtDate(new Date(it.archivedAt)) : ''}</div></div></button></div>`).join('')}
+    ${l.map(it => `${swipeOpen(it)}<div class="row"><button class="in" data-act="archived" data-id="${esc(it.id)}">${thumb(it)}<div class="g"><div class="t">${esc(it.title)}${it.fresh ? '<span class="tag">New episodes</span>' : ''}</div>
+      <div class="s">${it.type === 'movie' ? 'Movie' : `${seasons(it).length} season${seasons(it).length === 1 ? '' : 's'}`}, ${isFinished(it) ? 'finished' : it.fresh ? `next is ${code(cur(it))}, archived` : `stopped at ${it.type === 'movie' ? fmtT(it.time) : code(cur(it))}`} ${it.archivedAt ? fmtDate(new Date(it.archivedAt)) : ''}</div></div></button></div></div>`).join('')}
     ${can ? `<button class="btn wide" data-act="checkNew"><span>Check for new seasons</span><span class="small">uses the internet</span></button>` : ''}`;
 }
 
@@ -203,7 +209,7 @@ async function refresh(it) { // new episodes, keeping his place
 async function quietRefresh() {
   const old = Date.now() - 3 * 864e5; let any = false;
   for (const it of watching()) if (it.mazeId && Date.parse(it.fetched || 0) < old && navigator.onLine) { try { await refresh(it); any = true; } catch (e) {} }
-  if (any) { save(); if ($('#modal').hidden && !drag && ui.page === 'watching') render(); }
+  if (any) { save(); if ($('#modal').hidden && !drag && !sw && !openSw && ui.page === 'watching') render(); }
 }
 
 /* ================= The Movie Database (his own key, kept on this phone) ================= */
@@ -462,13 +468,13 @@ const need = (id, msg) => { const x = $('#' + id); x.focus(); x.style.borderColo
 const HOLD = 380, RH = 84;
 let hold = null, drag = null, eatClick = 0;
 function holdStart(ev, x, y) {
-  const el = ev.target.closest?.('[data-hold]'); if (!el || drag || !$('#modal').hidden || (ui.page !== 'watching' && ui.page !== 'wish')) return;
+  const el = ev.target.closest?.('[data-hold]'); if (!el || openSw || drag || !$('#modal').hidden || (ui.page !== 'watching' && ui.page !== 'wish')) return;
   if ((ui.page === 'wish' ? wishes() : watching()).length < 2) return;
   holdEnd(); hold = { x, y, t: setTimeout(() => dragStart(el.dataset.hold, y), HOLD) };
 }
 function holdEnd() { if (hold) clearTimeout(hold.t); hold = null; }
 function dragStart(id, y) {
-  hold = null; const list = (ui.page === 'wish' ? wishes() : watching()), i = list.findIndex(x => x.id === id); if (i < 0) return;
+  hold = null; sw = null; const list = (ui.page === 'wish' ? wishes() : watching()), i = list.findIndex(x => x.id === id); if (i < 0) return;
   $('#toast').hidden = true;
   const box = document.createElement('div'); box.id = 'sort';
   box.innerHTML = `<div class="sin">${list.map(x => `<div class="row" data-s="${esc(x.id)}">${x.id === id ? '<span class="mv">Moving</span>' : ''}<span class="no"></span>${thumb(x)}<div class="g"><div class="t">${esc(x.title)}</div><div class="${x.wish ? 's' : 'w'}">${x.wish ? esc(infoLine(x)) : where(x)}</div></div></div>`).join('')}</div>`;
@@ -513,6 +519,38 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) dragE
 document.addEventListener('contextmenu', ev => { if (ev.target.closest?.('[data-hold], #sort')) ev.preventDefault(); });
 document.addEventListener('dragstart', ev => ev.preventDefault());
 document.addEventListener('click', ev => { if (Date.now() - eatClick < 350) { ev.stopPropagation(); ev.preventDefault(); } eatClick = 0; }, true);
+
+/* ================= swipe left for Delete and To Watch =================
+   Touch events for the finger (the iPhone takes pointer swipes for itself), mouse events for the PC. */
+function slide(w, x) { // the buttons slide in over the right side; the item only nudges, so its name stays readable
+  w.lastElementChild.style.transform = x ? `translateX(${w.querySelector(".hero") ? 0 : x * .15}px)` : ''; w.firstElementChild.style.transform = `translateX(${+w.dataset.w + x}px)`; w.classList.toggle('show', !!x);
+}
+function closeSw() { const w = openSw; openSw = null; if (w) slide(w, 0); }
+function swStart(ev, x, y) { const w = ev.target.closest?.('.swipe'); sw = w && !drag && !ev.target.closest('.swb') ? { w, x, y, base: openSw === w ? -w.dataset.w : 0, dx: 0, on: false } : null; }
+function swMove(x, y) { // true while a sideways swipe is under way
+  if (!sw || drag) return false;
+  const dx = x - sw.x, dy = y - sw.y;
+  if (!sw.on) {
+    if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) { sw = null; return false; }
+    if (Math.abs(dx) < 10 || (dx > 0 && !sw.base)) return false;
+    sw.on = true; holdEnd(); if (openSw && openSw !== sw.w) closeSw(); sw.w.classList.add('moving');
+  }
+  sw.dx = Math.max(-sw.w.dataset.w, Math.min(0, sw.base + dx)); slide(sw.w, sw.dx); return true;
+}
+function swEnd(cancel) {
+  const d = sw; sw = null; if (!d || !d.on) return false;
+  const W = +d.w.dataset.w, open = cancel ? !!d.base : d.base ? d.dx < -W * .75 : d.dx < -W * .35;
+  d.w.classList.remove('moving'); slide(d.w, open ? -W : 0); openSw = open ? d.w : null; return true;
+}
+document.addEventListener('touchstart', ev => { if (ev.touches.length > 1) swEnd(true); else swStart(ev, ev.touches[0].clientX, ev.touches[0].clientY); }, { passive: true });
+document.addEventListener('touchmove', ev => { if (swMove(ev.touches[0].clientX, ev.touches[0].clientY) && ev.cancelable) ev.preventDefault(); }, { passive: false });
+document.addEventListener('touchend', ev => { if (swEnd() && ev.cancelable) ev.preventDefault(); }, { passive: false });
+document.addEventListener('touchcancel', () => swEnd(true));
+document.addEventListener('mousedown', ev => { if (ev.button === 0) swStart(ev, ev.clientX, ev.clientY); });
+document.addEventListener('mousemove', ev => { if (ev.buttons & 1) swMove(ev.clientX, ev.clientY); });
+document.addEventListener('mouseup', () => { if (swEnd()) eatClick = Date.now(); });
+/* A tap anywhere else on the page just closes an open row. */
+document.addEventListener('click', ev => { if (openSw && !ev.defaultPrevented && !ev.target.closest('.swb')) { closeSw(); if (ev.target.closest('#main')) { ev.stopPropagation(); ev.preventDefault(); } } }, true);
 
 /* ================= actions ================= */
 const acts = {
